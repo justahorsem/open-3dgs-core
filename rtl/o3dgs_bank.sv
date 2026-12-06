@@ -47,21 +47,44 @@ module o3dgs_bank #(
   input  logic [KIW-1:0]         kb_wd2
 );
   import o3dgs_pkg::*;
-  rec_t           rec_mem [CAP];
-  logic [KIW-1:0] ka_mem  [CAP];
-  logic [KIW-1:0] kb_mem  [CAP];
+  // Xilinx true-dual-port BRAM template: one address per port, one process per
+  // port.  A port either writes or reads in a given cycle (never both: loader /
+  // sorter writes and raster reads of a bank never overlap, and the sorter only
+  // reads its source RAM and only writes its destination RAM), so the read
+  // address is used unless that port writes.
+  (* ram_style = "block" *) rec_t           rec_mem [CAP];
+  (* ram_style = "block" *) logic [KIW-1:0] ka_mem  [CAP];
+  (* ram_style = "block" *) logic [KIW-1:0] kb_mem  [CAP];
 
-  always_ff @(posedge clk) begin
-    if (rec_we) rec_mem[rec_wa] <= rec_wd;
-    rec_rd  <= rec_mem[rec_ra];
-    rec_rd2 <= rec_mem[rec_ra2];
-    if (ka_we)  ka_mem[ka_wa]  <= ka_wd;
-    if (ka_we2) ka_mem[ka_wa2] <= ka_wd2;
-    ka_rd  <= ka_mem[ka_ra];
-    ka_rd2 <= ka_mem[ka_ra2];
-    if (kb_we)  kb_mem[kb_wa]  <= kb_wd;
-    if (kb_we2) kb_mem[kb_wa2] <= kb_wd2;
-    kb_rd  <= kb_mem[kb_ra];
-    kb_rd2 <= kb_mem[kb_ra2];
+  wire [AW-1:0] rec_a1 = rec_we ? rec_wa : rec_ra;
+  wire [AW-1:0] ka_a1  = ka_we  ? ka_wa  : ka_ra;
+  wire [AW-1:0] ka_a2  = ka_we2 ? ka_wa2 : ka_ra2;
+  wire [AW-1:0] kb_a1  = kb_we  ? kb_wa  : kb_ra;
+  wire [AW-1:0] kb_a2  = kb_we2 ? kb_wa2 : kb_ra2;
+
+  /* verilator lint_off MULTIDRIVEN */
+  always @(posedge clk) begin
+    if (rec_we) rec_mem[rec_a1] <= rec_wd;
+    rec_rd <= rec_mem[rec_a1];
   end
+  always @(posedge clk) begin
+    rec_rd2 <= rec_mem[rec_ra2];
+  end
+  always @(posedge clk) begin
+    if (ka_we) ka_mem[ka_a1] <= ka_wd;
+    ka_rd <= ka_mem[ka_a1];
+  end
+  always @(posedge clk) begin
+    if (ka_we2) ka_mem[ka_a2] <= ka_wd2;
+    ka_rd2 <= ka_mem[ka_a2];
+  end
+  always @(posedge clk) begin
+    if (kb_we) kb_mem[kb_a1] <= kb_wd;
+    kb_rd <= kb_mem[kb_a1];
+  end
+  always @(posedge clk) begin
+    if (kb_we2) kb_mem[kb_a2] <= kb_wd2;
+    kb_rd2 <= kb_mem[kb_a2];
+  end
+  /* verilator lint_on MULTIDRIVEN */
 endmodule
