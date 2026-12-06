@@ -3,9 +3,11 @@
 //
 // Takes a loaded segment (with its histograms) and runs KEY_BITS/8 stable
 // counting-sort passes ka -> kb -> ka ...  Per pass:
-//   prefix : 32 cycles, 8 buckets per cycle
-//   scatter: ceil(n/2) cycles; elements i and i+1 are read through the two BRAM
-//            ports and written through the two ports of the destination RAM.
+//   prefix : 65 cycles, 4 buckets per cycle (histogram group fetched into
+//            registers one cycle ahead of the adder chain)
+//   scatter: ceil(n/2) + 3 cycles; elements i and i+1 are read through the two
+//            BRAM ports (with an output register) and written through the two
+//            ports of the destination RAM.
 //            If both carry the same digit they go to off[d] and off[d]+1, so the
 //            sort stays stable: result == stable sort on (key, arrival slot).
 module o3dgs_sorter #(
@@ -44,22 +46,26 @@ module o3dgs_sorter #(
   logic [AW-1:0] off [256];
   logic [AW:0]   n;
   logic [PW-1:0] pass;
-  logic [4:0]    pj;          // prefix group (8 buckets)
+  logic [6:0]    pj;          // prefix fetch group (4 buckets), 0..64
+  logic [5:0]    pjd;         // group held in hq
+  logic          hv;          // hq valid
+  logic [AW:0]   hq [4];
   logic [AW:0]   run;
   logic [AW:0]   rd_i;        // next pair read index (even)
-  logic          rd_pend, rd_pend2;
+  logic          rd_pend, rd_pend2, rd_q, rd_q2;
+  logic [KIW-1:0] e0q, e1q;
 
   assign seg_take = (st == S_IDLE) && seg_ready;
   assign active   = (st != S_IDLE);
   assign done     = (st == S_FIN);
 
   wire           src_is_b = pass[0];
-  wire [KIW-1:0] e0  = src_is_b ? kb_rd  : ka_rd;
-  wire [KIW-1:0] e1  = src_is_b ? kb_rd2 : ka_rd2;
+  wire [KIW-1:0] e0  = e0q;              // registered BRAM outputs
+  wire [KIW-1:0] e1  = e1q;
   wire [7:0]     d0  = e0[AW + 8*pass +: 8];
   wire [7:0]     d1  = e1[AW + 8*pass +: 8];
-  wire           w0  = (st == S_SCATTER) && rd_pend;
-  wire           w1  = (st == S_SCATTER) && rd_pend2;
+  wire           w0  = (st == S_SCATTER) && rd_q;
+  wire           w1  = (st == S_SCATTER) && rd_q2;
   wire           same = (d0 == d1);
   wire [AW-1:0]  a0  = off[d0];
   wire [AW-1:0]  a1  = same ? off[d1] + 1'b1 : off[d1];
@@ -73,20 +79,24 @@ module o3dgs_sorter #(
     else          begin kb_we = w0; kb_we2 = w1; end
   end
 
-  // prefix scan: 8 buckets per cycle
+  // prefix scan: 4 buckets per cycle from registered histogram groups
   function automatic logic [AW:0] hget(input logic [PW-1:0] p, input logic [7:0] b);
     hget = hist[(int'(p) * 256 + int'(b)) * (AW+1) +: AW+1];
   endfunction
-  logic [AW:0] pre [9];        // pre[k] = run + sum of the first k buckets of the group
+  logic [AW:0] pre [5];        // pre[k] = run + sum of the first k buckets of group pjd
   always_comb begin
     pre[0] = run;
-    for (int k = 0; k < 8; k++) pre[k+1] = pre[k] + hget(pass, {pj, 3'(k)});
+    for (int k = 0; k < 4; k++) pre[k+1] = pre[k] + hq[k];
+  end
+  always_ff @(posedge clk) begin
+    for (int k = 0; k < 4; k++) hq[k] <= hget(pass, {pj[5:0], 2'(k)});
+    pjd <= pj[5:0];
   end
 
   for (genvar gb = 0; gb < 256; gb++) begin : g_off
     always_ff @(posedge clk) begin
-      if (st == S_PREFIX && pj == 5'(gb / 8)) begin
-        off[gb] <= AW'(pre[gb % 8]);
+      if (st == S_PREFIX && hv && pjd == 6'(gb / 4)) begin
+        off[gb] <= AW'(pre[gb % 4]);
       end else if (st == S_SCATTER) begin
         if (w0 && d0 == 8'(gb))
           off[gb] <= off[gb] + ((w1 && same) ? AW'(2) : AW'(1));
@@ -96,10 +106,15 @@ module o3dgs_sorter #(
     end
   end
 
+  always_ff @(posedge clk) begin
+    e0q <= src_is_b ? kb_rd  : ka_rd;
+    e1q <= src_is_b ? kb_rd2 : ka_rd2;
+  end
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      st <= S_IDLE; n <= '0; pass <= '0; pj <= '0; run <= '0; rd_i <= '0;
-      rd_pend <= 1'b0; rd_pend2 <= 1'b0;
+      st <= S_IDLE; n <= '0; pass <= '0; pj <= '0; run <= '0; rd_i <= '0; hv <= 1'b0;
+      rd_pend <= 1'b0; rd_pend2 <= 1'b0; rd_q <= 1'b0; rd_q2 <= 1'b0;
     end else begin
       unique case (st)
         S_IDLE: if (seg_take) begin
@@ -109,15 +124,20 @@ module o3dgs_sorter #(
           st   <= (in_n == 0) ? S_FIN : S_PREFIX;
         end
         S_PREFIX: begin
-          run <= pre[8];
-          pj  <= pj + 1'b1;
-          if (pj == 5'd31) begin st <= S_SCATTER; rd_i <= '0; rd_pend <= 1'b0; rd_pend2 <= 1'b0; end
+          hv <= (pj < 7'd64);
+          if (pj < 7'd64) pj <= pj + 1'b1;
+          if (hv) run <= pre[4];
+          if (hv && pjd == 6'd63) begin
+            st <= S_SCATTER; rd_i <= '0; rd_pend <= 1'b0; rd_pend2 <= 1'b0; hv <= 1'b0;
+          end
         end
         S_SCATTER: begin
+          rd_q     <= rd_pend;
+          rd_q2    <= rd_pend2;
           rd_pend  <= (rd_i < n);
           rd_pend2 <= (rd_i + 1'b1 < n);
           if (rd_i < n) rd_i <= rd_i + 2'd2;
-          if (rd_i >= n && !rd_pend) begin
+          if (rd_i >= n && !rd_pend && !rd_q) begin
             if (pass == PW'(PASSES - 1)) st <= S_FIN;
             else begin st <= S_PREFIX; pass <= pass + 1'b1; pj <= '0; run <= '0; end
           end

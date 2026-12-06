@@ -3,20 +3,26 @@
 //
 // PE (PX,PY) owns pixel (4*sx+PX, 4*sy+PY) of every 4x4 sub-tile s = 4*sy+sx of
 // the current 16x16 tile.  Each cycle it accepts one (Gaussian, sub-tile) pair
-// (II = 1).  Feed-forward evaluation, then a single-cycle transmittance loop,
-// then colour accumulation:
-//   e1  dx, dy = pixel centre - mean (Q.8)
-//   e2  dx^2, dx*dy, dy^2
-//   e3  mA dx^2, mB dx dy, mC dy^2
-//   e4  q = sum
-//   e5  sigma = round(q * 2^-(E+4)) in Q.12, sign / range flags
-//   e6  t = sigma * log2(e)
-//   e7  e = 2^-frac(t) (257-entry LUT, linear interpolation) >> int(t)
-//   e8  alpha = min(round(opac * e), 0.999), alpha >= 1/255 test
-//   b9  T loop: read T/done of sub-tile s, T' = round(T (1 - alpha)), vis = round(alpha T)
-//   a10 vis * colour
-//   a11 colour accumulators += product
-// The only same-cycle feedback is the 17x17 T update (b9) and the 32-bit adds (a11).
+// (II = 1).  Deeply pipelined feed-forward evaluation (every multiplier gets an
+// M and a P register so it maps onto pipelined DSP48E2s), then a single-cycle
+// transmittance loop, then colour accumulation.
+//
+//   e1      dx, dy = pixel centre - mean (Q.8)
+//   e2,e3   dx^2, dx*dy, dy^2                         (25x25, pipelined)
+//   e4,e5   mA dx^2, mB dx dy, mC dy^2                (16x50, pipelined)
+//   e6,e7   q = sum (two 64-bit adds)
+//   e8      q + rounding constant
+//   e9      arithmetic shift by E+4  -> sigma (Q.12)
+//   e10     sign / range flags, 15-bit sigma
+//   e11,e12 t = sigma * log2(e)
+//   e13     exp2 LUT reads
+//   e14     linear interpolation
+//   e15     >> int(t)
+//   e16     opac * e
+//   e17     alpha = min(round, 0.999), alpha >= 1/255 test, 1 - alpha
+//   B       T loop: T' = round(T (1 - alpha)), early stop, write back   (stage index NB_ST)
+//   A1      vis = round(alpha T) * colour
+//   A2      colour accumulators += product
 // Bit-exact with python/o3dgs/fixed.py (render_golden).
 module o3dgs_pe #(
   parameter int PX = 0,
@@ -29,10 +35,9 @@ module o3dgs_pe #(
   input  logic                     v0,
   input  logic [3:0]               s0,
   input  o3dgs_pkg::rec_t          r0,
-  // sub-tile freeze handshake (blend stage b9)
-  output logic                     low_now,    // this pixel done/low before update
-  output logic                     low_next,   // ... after the update of this cycle
-  input  logic                     frozen,     // AND of low_now over all PEs
+  // sub-tile freeze (blend stage)
+  output logic                     low_next,   // this pixel done/low after this cycle's update
+  input  logic                     frozen,     // sub-tile of the blend-stage pair is frozen
   output logic                     blend_upd,  // state updated this cycle (perf)
   output logic                     vb_o,       // pair at blend stage
   output logic [3:0]               sb_o,
@@ -45,87 +50,114 @@ module o3dgs_pe #(
   import o3dgs_pkg::*;
   `include "exp2_lut.svh"
 
-  localparam int NS = 11;
-  // control pipeline: valid / sub-tile / record, index = stage number
-  logic       v [1:NS];
-  logic [3:0] s [1:NS];
-  rec_t       r [1:8];
-  logic [COL_W-1:0] cr9, cg9, cb9;
+  localparam int NB_ST = 17;            // stage holding alpha; the blend happens on it
+  localparam int NS    = NB_ST + 3;     // last stage (accumulate) + 1
 
-  logic signed [24:0] dx1, dy1;
-  logic signed [49:0] dxx2, dxy2, dyy2;
-  logic signed [63:0] p3a, p3b, p3c;
-  logic signed [63:0] q4;
-  logic               neg5, big5;
-  logic [14:0]        sig5;
-  logic               neg6, big6;
-  logic [15:0]        t6;
-  logic               ok7;
-  logic [16:0]        ex7;
-  logic               ok8;
-  logic [16:0]        a8;
-
-  // e1 -- pixel centre (x+0.5)*256 = (2x+1)*128
-  wire [3:0] x0 = {s0[1:0], 2'(PX)};
-  wire [3:0] y0 = {s0[3:2], 2'(PY)};
-  wire signed [24:0] pxq = $signed({13'd0, x0, 1'b1, 7'd0});
-  wire signed [24:0] pyq = $signed({13'd0, y0, 1'b1, 7'd0});
-
-  // e5 helpers
-  wire [6:0]          sh4  = {1'b0, r[4].e} + 7'd4;                // E + 2*MEAN_FB - SIGMA_FB
-  wire signed [63:0]  rnd4 = 64'sd1 <<< (sh4 - 7'd1);
-  wire signed [63:0]  sig4 = (q4 + rnd4) >>> sh4;
-
-  // e6 helpers
-  wire [30:0] tprod5 = sig5 * LOG2E_Q15 + 31'd16384;
-
-  // e7 helpers
-  wire [3:0]  k6   = t6[15:12];
-  wire [7:0]  idx6 = t6[11:4];
-  wire [3:0]  fr6  = t6[3:0];
-  wire [16:0] l0   = exp2_lut({1'b0, idx6});
-  wire [16:0] l1   = exp2_lut({1'b0, idx6} + 9'd1);
-  wire [21:0] mix6 = l0 * (5'd16 - {1'b0, fr6}) + l1 * fr6 + 22'd8;
-  wire [16:0] e6   = 17'(mix6 >> 4);
-
-  // e8 helpers
-  wire [32:0] ap7   = r[7].opac * ex7 + 33'd32768;
-  wire [16:0] ar7   = 17'(ap7 >> 16);
-  wire [16:0] amin7 = (ar7 > ALPHA_MAX) ? ALPHA_MAX : ar7;
+  // ---------------- control / operand delay lines ----------------
+  logic             v  [1:NS];
+  logic [3:0]       s  [1:NS];
+  logic signed [CONIC_W-1:0] ma_d [1:3], mb_d [1:3], mc_d [1:3];
+  logic [EXP_W-1:0] e_d  [1:7];
+  logic [P-1:0]     op_d [1:15];
+  logic [COL_W-1:0] cr_d [1:NB_ST], cg_d [1:NB_ST], cb_d [1:NB_ST];
 
   always_ff @(posedge clk) begin
-    v[1] <= v0;
-    s[1] <= s0;
-    r[1] <= r0;
+    v[1] <= v0; s[1] <= s0;
     for (int i = 2; i <= NS; i++) begin v[i] <= v[i-1]; s[i] <= s[i-1]; end
-    for (int i = 2; i <= 8; i++) r[i] <= r[i-1];
+    ma_d[1] <= r0.ma; mb_d[1] <= r0.mb; mc_d[1] <= r0.mc;
+    for (int i = 2; i <= 3; i++) begin ma_d[i] <= ma_d[i-1]; mb_d[i] <= mb_d[i-1]; mc_d[i] <= mc_d[i-1]; end
+    e_d[1] <= r0.e;
+    for (int i = 2; i <= 7; i++) e_d[i] <= e_d[i-1];
+    op_d[1] <= r0.opac;
+    for (int i = 2; i <= 15; i++) op_d[i] <= op_d[i-1];
+    cr_d[1] <= r0.r; cg_d[1] <= r0.g; cb_d[1] <= r0.b;
+    for (int i = 2; i <= NB_ST; i++) begin cr_d[i] <= cr_d[i-1]; cg_d[i] <= cg_d[i-1]; cb_d[i] <= cb_d[i-1]; end
+  end
+
+  // ---------------- evaluation pipeline ----------------
+  wire [3:0] x0 = {s0[1:0], 2'(PX)};
+  wire [3:0] y0 = {s0[3:2], 2'(PY)};
+  wire signed [24:0] pxq = $signed({13'd0, x0, 1'b1, 7'd0});   // (x+0.5)*256
+  wire signed [24:0] pyq = $signed({13'd0, y0, 1'b1, 7'd0});
+
+  logic signed [24:0] dx1, dy1;
+  logic signed [49:0] dxx2, dxy2, dyy2, dxx3, dxy3, dyy3;
+  logic signed [63:0] pa4, pb4, pc4, pa5, pb5, pc5;
+  logic signed [63:0] q6ab, q6c, q7, qr8;
+  logic [6:0]         sh8;
+  logic               neg8, neg9;
+  logic signed [63:0] sig9;
+  logic               neg10, big10;
+  logic [14:0]        sig10;
+  logic               bad11, bad12, bad13, bad14, bad15, bad16;
+  logic [30:0]        tp11;
+  logic [15:0]        t12;
+  logic [16:0]        l0_13, l1_13;
+  logic [3:0]         fr13, k13, k14;
+  logic [16:0]        e14, ex15;
+  logic [32:0]        ap16;
+  logic               ok17;
+  logic [16:0]        a17, oma17;
+
+  wire signed [63:0] rnd7 = 64'sd1 <<< ({1'b0, e_d[7]} + 7'd3);   // 2^(sh-1), sh = E + 4
+
+  always_ff @(posedge clk) begin
     // e1
     dx1 <= pxq - 25'(r0.mx);
     dy1 <= pyq - 25'(r0.my);
-    // e2
-    dxx2 <= dx1 * dx1;
-    dxy2 <= dx1 * dy1;
-    dyy2 <= dy1 * dy1;
-    // e3
-    p3a <= 64'(r[2].ma) * 64'(dxx2);
-    p3b <= 64'(r[2].mb) * 64'(dxy2);
-    p3c <= 64'(r[2].mc) * 64'(dyy2);
-    // e4
-    q4 <= p3a + p3b + p3c;
-    // e5
-    neg5 <= q4[63];
-    big5 <= (sig4 >= 64'(SIGMA_MAX));
-    sig5 <= sig4[14:0];
-    // e6
-    neg6 <= neg5;
-    big6 <= big5;
-    t6   <= tprod5[30:15];
-    // e7
-    ok7  <= !neg6 && !big6;
-    ex7  <= e6 >> k6;                          // k6 <= 11
-    // e8
-    ok8  <= ok7 && ((amin7 * 8'd255) >= 25'(T_ONE));
-    a8   <= amin7;
+    // e2, e3
+    dxx2 <= dx1 * dx1;  dxy2 <= dx1 * dy1;  dyy2 <= dy1 * dy1;
+    dxx3 <= dxx2;       dxy3 <= dxy2;       dyy3 <= dyy2;
+    // e4, e5
+    pa4 <= 64'(ma_d[3]) * 64'(dxx3);
+    pb4 <= 64'(mb_d[3]) * 64'(dxy3);
+    pc4 <= 64'(mc_d[3]) * 64'(dyy3);
+    pa5 <= pa4;  pb5 <= pb4;  pc5 <= pc4;
+    // e6, e7
+    q6ab <= pa5 + pb5;
+    q6c  <= pc5;
+    q7   <= q6ab + q6c;
+    // e8: rounding constant
+    qr8  <= q7 + rnd7;
+    sh8  <= {1'b0, e_d[7]} + 7'd4;
+    neg8 <= q7[63];
+    // e9: shift
+    sig9 <= qr8 >>> sh8;
+    neg9 <= neg8;
+    // e10: flags
+    neg10 <= neg9;
+    big10 <= (sig9 >= 64'(SIGMA_MAX));
+    sig10 <= sig9[14:0];
+    // e11, e12: t = sigma * log2(e)
+    bad11 <= neg10 || big10;
+    tp11  <= sig10 * LOG2E_Q15;
+    bad12 <= bad11;
+    t12   <= 16'((tp11 + 31'd16384) >> 15);
+    // e13: LUT
+    bad13 <= bad12;
+    l0_13 <= exp2_lut({1'b0, t12[11:4]});
+    l1_13 <= exp2_lut({1'b0, t12[11:4]} + 9'd1);
+    fr13  <= t12[3:0];
+    k13   <= t12[15:12];
+    // e14: interpolation
+    bad14 <= bad13;
+    e14   <= 17'((l0_13 * (5'd16 - {1'b0, fr13}) + l1_13 * fr13 + 22'd8) >> 4);
+    k14   <= k13;
+    // e15: >> int(t)   (k <= 11)
+    bad15 <= bad14;
+    ex15  <= e14 >> k14;
+    // e16: opac * e
+    bad16 <= bad15;
+    ap16  <= op_d[15] * ex15 + 33'd32768;
+    // e17: alpha
+    begin : alpha_blk
+      logic [16:0] ar, am;
+      ar = 17'(ap16 >> 16);
+      am = (ar > ALPHA_MAX) ? ALPHA_MAX : ar;
+      a17   <= am;
+      oma17 <= T_ONE - am;
+      ok17  <= !bad16 && ((am * 8'd255) >= 25'(T_ONE));
+    end
   end
 
   // ---------------- per-sub-tile pixel state ----------------
@@ -140,39 +172,40 @@ module o3dgs_pe #(
   logic             dm [NSUB];
   logic [ACC_W-1:0] ar [NSUB], ag [NSUB], ab [NSUB];
 
-  // b9: transmittance loop (operands are the stage-8 registers)
-  wire [T_W-1:0] tcur = tm[sidx(s[8])];
-  wire           dcur = dm[sidx(s[8])];
-  wire [33:0] ntp  = tcur * (T_ONE - a8) + 34'd32768;
+  // B: transmittance loop (operands are the stage-NB_ST registers)
+  wire [3:0]     sB   = s[NB_ST];
+  wire [T_W-1:0] tcur = tm[sidx(sB)];
+  wire           dcur = dm[sidx(sB)];
+  wire [33:0] ntp  = tcur * oma17 + 34'd32768;
   wire [16:0] nt   = 17'(ntp >> 16);
-  wire [33:0] vsp  = tcur * a8 + 34'd32768;
-  wire        act  = v[8] && ok8 && !dcur && !frozen;
+  wire        act  = v[NB_ST] && ok17 && !dcur && !frozen;
   wire        fin  = act && (nt <= T_EPS);
   wire        upd  = act && !fin;
 
-  assign low_now   = dcur || (tcur < 17'(TSKIP));
   assign low_next  = (dcur || fin) || ((upd ? nt : tcur) < 17'(TSKIP));
   assign blend_upd = upd;
-  assign vb_o      = v[8];
-  assign sb_o      = s[8];
+  assign vb_o      = v[NB_ST];
+  assign sb_o      = sB;
   assign vlast_o   = v[NS];
 
-  // registered blend outputs
-  logic        u9;
-  logic [15:0] vis9;
-  logic        u10;
-  logic [29:0] pr10, pg10, pb10;
-
+  // A1 / A2: colour accumulation, off the T loop
+  logic        u1, u2;
+  logic [16:0] t1, a1;
+  logic [COL_W-1:0] cr1, cg1, cb1;
+  logic [15:0] vis2;
+  logic [29:0] pr3, pg3, pb3;
+  logic        u3;
   always_ff @(posedge clk) begin
-    u9   <= upd;
-    vis9 <= 16'(vsp >> 16);
-    cr9  <= r[8].r; cg9 <= r[8].g; cb9 <= r[8].b;
-    // a10
-    u10  <= u9;
-    pr10 <= vis9 * cr9;
-    pg10 <= vis9 * cg9;
-    pb10 <= vis9 * cb9;
+    u1 <= upd; t1 <= tcur; a1 <= a17;
+    cr1 <= cr_d[NB_ST]; cg1 <= cg_d[NB_ST]; cb1 <= cb_d[NB_ST];
+    u2 <= u1;
+    vis2 <= 16'((t1 * a1 + 34'd32768) >> 16);
+    u3 <= u2;
+    pr3 <= vis2 * cr2;  pg3 <= vis2 * cg2;  pb3 <= vis2 * cb2;
   end
+  // colours of stage-1/2 must follow vis: delay them alongside
+  logic [COL_W-1:0] cr2, cg2, cb2;
+  always_ff @(posedge clk) begin cr2 <= cr1; cg2 <= cg1; cb2 <= cb1; end
 
   always_ff @(posedge clk) begin
     if (clr) begin
@@ -180,21 +213,21 @@ module o3dgs_pe #(
         tm[i] <= T_ONE; dm[i] <= 1'b0; ar[i] <= '0; ag[i] <= '0; ab[i] <= '0;
       end
     end else begin
-      if (fin) dm[sidx(s[8])] <= 1'b1;
-      if (upd) tm[sidx(s[8])] <= nt;
-      // a11: s[10] is the sub-tile of the pair blended two cycles earlier
-      if (u10) begin
-        ar[sidx(s[10])] <= ar[sidx(s[10])] + 32'(pr10);
-        ag[sidx(s[10])] <= ag[sidx(s[10])] + 32'(pg10);
-        ab[sidx(s[10])] <= ab[sidx(s[10])] + 32'(pb10);
+      if (fin) dm[sidx(sB)] <= 1'b1;
+      if (upd) tm[sidx(sB)] <= nt;
+      // A2: s[NB_ST+3] is the sub-tile of the pair blended three cycles earlier
+      if (u3) begin
+        ar[sidx(s[NB_ST+3])] <= ar[sidx(s[NB_ST+3])] + 32'(pr3);
+        ag[sidx(s[NB_ST+3])] <= ag[sidx(s[NB_ST+3])] + 32'(pg3);
+        ab[sidx(s[NB_ST+3])] <= ab[sidx(s[NB_ST+3])] + 32'(pb3);
       end
     end
   end
 
   // ---------------- readout: Q.27 -> 8 bit ----------------
-  function automatic logic [7:0] to8(input logic [ACC_W-1:0] a);
+  function automatic logic [7:0] to8(input logic [ACC_W-1:0] acc);
     logic [40:0] m;
-    m = a * 9'd255 + 41'(1 << (P + COL_FB - 1));
+    m = acc * 9'd255 + 41'(1 << (P + COL_FB - 1));
     m = m >> (P + COL_FB);
     to8 = (m > 41'd255) ? 8'd255 : m[7:0];
   endfunction
