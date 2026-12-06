@@ -30,13 +30,41 @@ report_utilization -file $out/util_synth.rpt
 report_timing_summary -file $out/timing_synth.rpt
 
 opt_design
-place_design
-phys_opt_design
-route_design
+place_design -directive ExtraTimingOpt
+phys_opt_design -directive AggressiveExplore
+route_design -directive Explore
 report_utilization -file $out/util_impl.rpt
 report_timing_summary -max_paths 20 -file $out/timing_impl.rpt
 report_design_analysis -logic_level_distribution -file $out/logic_levels.rpt
 write_checkpoint -force $out/o3dgs_top_routed.dcp
+
+# group failing setup paths by (start cell -> end cell) with bus/instance indices removed
+if {[catch {
+set fails [get_timing_paths -setup -max_paths 50000 -nworst 1 -slack_lesser_than 0]
+array set gcnt {}
+array set gwst {}
+foreach tp $fails {
+  set sp [get_property STARTPOINT_PIN $tp]
+  set ep [get_property ENDPOINT_PIN $tp]
+  catch { set sp [get_property NAME [get_cells -quiet -of_objects $sp]] }
+  catch { set ep [get_property NAME [get_cells -quiet -of_objects $ep]] }
+  regsub -all {\[[0-9]+\]} $sp {[]} sp
+  regsub -all {\[[0-9]+\]} $ep {[]} ep
+  regsub -all {_reg(_[0-9]+)*} $sp {_reg} sp
+  regsub -all {_reg(_[0-9]+)*} $ep {_reg} ep
+  set k "$sp  ->  $ep"
+  set sl [get_property SLACK $tp]
+  if {[info exists gcnt($k)]} { incr gcnt($k); if {$sl < $gwst($k)} { set gwst($k) $sl } } else { set gcnt($k) 1; set gwst($k) $sl }
+}
+set fh [open $out/timing_groups.txt w]
+puts $fh "failing endpoints analysed: [llength $fails]"
+set rows {}
+foreach k [array names gcnt] { lappend rows [list $gwst($k) $gcnt($k) $k] }
+foreach r [lsort -real -index 0 $rows] {
+  puts $fh [format "%8.3f ns  %6d  %s" [lindex $r 0] [lindex $r 1] [lindex $r 2]]
+}
+close $fh
+} err]} { puts "WARNING: timing grouping failed: $err" }
 
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 puts "RESULT part=$part KEY_BITS=$key_bits CAP=$cap LANES=$lanes WNS=$wns ns (target 5.000 ns / 200 MHz)"

@@ -96,24 +96,30 @@ module o3dgs_raster
   assign fifo_head = fifo[frp];
 
   // ---------------- PE array ----------------
-  logic [15:0] low_now, low_next, upd;
+  logic [15:0] low_next, upd;
   logic [15:0] vbs, vls;
   logic [3:0]  sbs [16];
   logic        clr;
   logic [3:0]  out_s, out_k;
   logic [23:0] rgb [16];
-  wire         frozen_now = &low_now;
+  // freeze state of the sub-tile at the blend stage: frozen_reg holds every
+  // update older than one cycle, the term below forwards last cycle's update
+  logic [15:0] lnq, updq, pmaskq, pfrzq;
+  logic        popq;
+  logic        vbq;
+  logic [3:0]  sbq;
+  wire         frozen_now = frozen_reg[sbs[0]] | (vbq && (sbq == sbs[0]) && (&lnq));
 
   for (genvar p = 0; p < 16; p++) begin : g_pe
     o3dgs_pe #(.PX(p % 4), .PY(p / 4), .TSKIP(TSKIP), .LANES(LANES)) u_pe (
       .clk, .v0(issue), .s0(pick), .r0(cur),
-      .low_now(low_now[p]), .low_next(low_next[p]), .frozen(frozen_now),
+      .low_next(low_next[p]), .frozen(frozen_now),
       .blend_upd(upd[p]), .vb_o(vbs[p]), .sb_o(sbs[p]), .vlast_o(vls[p]),
       .clr, .rd_s(out_s), .rd_rgb(rgb[p]));
   end
 
   // pipeline occupancy (all PEs share the valid pipe; PE 0's last-stage valid + a counter)
-  logic [3:0] inflight;
+  logic [4:0] inflight;
   wire        pipe_empty = (inflight == 0);
 
   for (genvar p = 0; p < 16; p++) begin : g_pix
@@ -143,7 +149,7 @@ module o3dgs_raster
     if (!rst_n) begin
       init_q <= 1'b1;
       st <= R_WAIT; fi <= '0; f1_v <= 1'b0; f2_v <= 1'b0; fcnt <= '0; fwp <= '0; frp <= '0;
-      cur_v <= 1'b0; cur_rem <= '0; frozen_reg <= '0; tile_done <= 1'b0; inflight <= '0;
+      cur_v <= 1'b0; cur_rem <= '0; frozen_reg <= '0; vbq <= 1'b0; sbq <= '0; lnq <= '0; updq <= '0; popq <= 1'b0; tile_done <= 1'b0; inflight <= '0;
       out_k <= '0; m_tile <= '0;
       pc_records <= '0; pc_issue <= '0; pc_bubble <= '0; pc_culled <= '0;
       pc_frozen_skip <= '0; pc_frozen_late <= '0; pc_blends <= '0; pc_dropped <= '0;
@@ -169,20 +175,23 @@ module o3dgs_raster
         cur     <= fifo_head;
         cur_rem <= fifo_head.mask & LMASK;
         pc_records     <= pc_records + 1;
-        pc_culled      <= pc_culled + 64'(popc(LMASK & ~fifo_head.mask));
-        pc_frozen_skip <= pc_frozen_skip + 64'(popc(fifo_head.mask & frozen_reg));
       end else if (cur_v) begin
         if (cur_fin) cur_v <= 1'b0;
         cur_rem <= live_rest;
       end
 
       // ---- PE pipeline occupancy & freeze tracking
-      inflight <= inflight + (issue ? 4'd1 : 4'd0) - (vls[0] ? 4'd1 : 4'd0);
-      if (vbs[0]) begin
-        if (&low_next) frozen_reg[sbs[0]] <= 1'b1;
-        if (frozen_now) pc_frozen_late <= pc_frozen_late + 1;
-        pc_blends <= pc_blends + 64'(popc(upd));
+      inflight <= inflight + (issue ? 5'd1 : 5'd0) - (vls[0] ? 5'd1 : 5'd0);
+      vbq <= vbs[0]; sbq <= sbs[0]; lnq <= low_next; updq <= upd;
+      // perf: popcounts on registered copies (off the issue path)
+      popq <= pop; pmaskq <= fifo_head.mask; pfrzq <= frozen_reg;
+      if (popq) begin
+        pc_culled      <= pc_culled + 64'(popc(LMASK & ~pmaskq));
+        pc_frozen_skip <= pc_frozen_skip + 64'(popc(pmaskq & pfrzq & LMASK));
       end
+      if (vbq && (&lnq)) frozen_reg[sbq] <= 1'b1;
+      if (vbs[0] && frozen_now) pc_frozen_late <= pc_frozen_late + 1;
+      if (vbq) pc_blends <= pc_blends + 64'(popc(updq));
 
       unique case (st)
         R_WAIT: if (seg_valid && !init_q) begin
