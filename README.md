@@ -12,11 +12,13 @@
 | RTL vs 定点黄金模型 | 8 组真实/合成场景运行 + 18 组随机回归：**逐像素逐比特一致**（最大误差 0 LSB），PE 混合次数一致 |
 | 定点 vs FP32（真实场景 train，976×544） | PSNR 63.9–65.4 dB，SSIM ≥ 0.9998 |
 | 对真值照片的 ΔPSNR（3 个训练视角） | ≤ 0.001 dB（精确模式） |
-| 吞吐（640×480，741k 高斯，182 万个（高斯, Tile）对） | 双通道 **42.3 FPS @200 MHz**（单通道 23.1 FPS） |
+| 吞吐（640×480，741k 高斯，182 万个（高斯, Tile）对） | 双通道 **42.0 FPS @200 MHz**（单通道 23.1 FPS） |
 | 吞吐（976×544，258 万对） | 24.9–31.8 FPS @200 MHz |
-| `make render_sim`（全新克隆，含 Verilator 编译） | 见 `docs/acceptance_report.md` |
+| Vivado 实现（xczu5ev-1，OOC，200 MHz 约束） | **WNS +0.038 ns，时序满足**；LUT 59%、FF 29%、DSP 800（64%）、BRAM 55% |
+| 对真 gsplat CUDA（1.5.3） | 定点 SSIM ≥ 0.9998，对真值 ΔPSNR ≤ +0.0015 dB |
+| `make render_sim`（全新克隆，含 Verilator 编译） | 40 s |
 
-完整数据见 [docs/results.md](docs/results.md)，对照验收标准逐条核对见 [docs/acceptance_report.md](docs/acceptance_report.md)。**尚未做 Vivado 综合**：200 MHz 是设计目标，FPS 按 200 MHz 折算；综合脚本已备好（`scripts/vivado/synth_ooc.tcl`）。
+完整数据见 [docs/results.md](docs/results.md)，对照验收标准逐条核对见 [docs/acceptance_report.md](docs/acceptance_report.md)。FPS 由周期精确仿真按 200 MHz 折算；尚未上板。Windows 上可双击 `run_vivado_synth.bat` 复现 Vivado 实现（改其中的 Vivado 路径）。
 
 ## 快速开始
 
