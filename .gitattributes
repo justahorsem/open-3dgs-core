@@ -1,0 +1,9 @@
+# keep LF in the repository and on checkout (Makefile, shell scripts, RTL)
+* text=auto eol=lf
+# Windows batch files stay CRLF exactly as committed
+*.bat -text
+# binaries
+*.png binary
+*.jpg binary
+*.ply binary
+*.zip binary

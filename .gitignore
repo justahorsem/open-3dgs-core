@@ -1,5 +1,12 @@
+# build / simulation / tool outputs
 build/
 out/
+data/
 __pycache__/
 *.pyc
-data/
+# Vivado scratch files (when run from the repository root)
+.Xil/
+*.jou
+vivado*.log
+vivado*.str
+*.dcp
