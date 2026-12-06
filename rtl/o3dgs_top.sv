@@ -186,6 +186,13 @@ module o3dgs_top #(
   assign pc_blends      = lp_blends[0] + lp_blends[1];
   assign pc_dropped     = lp_dropped[0] + lp_dropped[1];
   wire [1:0] lane_on = (LANES == 2) ? 2'b11 : 2'b01;
+  logic [1:0] cons_nx [NB];           // consumed flags including this cycle's releases
+  always_comb begin
+    for (int i = 0; i < NB; i++) begin
+      cons_nx[i] = cons[i];
+      for (int l = 0; l < 2; l++) if (rel[l] && rb[l] == 2'(i)) cons_nx[i][l] = 1'b1;
+    end
+  end
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -207,11 +214,8 @@ module o3dgs_top #(
       end
       // raster lanes -> free (a bank is freed once every lane has consumed it)
       for (int i = 0; i < NB; i++) begin
-        logic [1:0] c;
-        c = cons[i];
-        for (int l = 0; l < 2; l++) if (rel[l] && rb[l] == 2'(i)) c[l] = 1'b1;
-        if ((c & lane_on) == lane_on) begin bst[i] <= B_FREE; cons[i] <= 2'b00; end
-        else cons[i] <= c;
+        if ((cons_nx[i] & lane_on) == lane_on) begin bst[i] <= B_FREE; cons[i] <= 2'b00; end
+        else cons[i] <= cons_nx[i];
       end
       for (int l = 0; l < 2; l++) if (rel[l]) rb[l] <= nxt(rb[l]);
       if (m_valid && m_ready) prio <= !osel;
