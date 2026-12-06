@@ -9,15 +9,15 @@
 | 条目 | 状态 | 证据 |
 |---|---|---|
 | 1. 标准公开 3DGS 测试集 | ⚠️ | 用 3DGS 论文基准中的 Tanks&Temples **train**（官方训练流程得到的 7000 次迭代模型 + 真值照片 + COLMAP 相机），3 个训练视角，976×544 / 480×272；另有 640×480 新视角。未用 Lego/Chair：本环境找不到可下载、带相机的 Lego 预训练 3DGS 模型。 |
-| 2. 定点模型 vs FP32：ΔPSNR ≤ 0.3 dB 且 SSIM ≥ 0.97 | ✅ | 默认位宽下对真值的 ΔPSNR ≤ 0.002 dB（480×272，3 视角）、≤ 0.001 dB（976×544，3 视角）；对 FP32 的 SSIM ≥ 0.9998。位宽扫描 24 组配置见 `docs/results.md`。 |
-| 附：FP32 基准的来源 | ⚠️ | 本环境没有 CUDA，FP32 基准是 gsplat 投影/SH 参考代码的 NumPy 移植（已与 gsplat 自带 PyTorch 参考实现对拍：可见性与半径完全一致，均值差 < 0.003 px）+ gsplat 前向光栅 CUDA 核的逐行 float32 移植。建议有 GPU 时再与真正的 `gsplat.rasterization` 输出比一次。 |
+| 2. 定点模型 vs FP32 gsplat：ΔPSNR ≤ 0.3 dB 且 SSIM ≥ 0.97 | ✅ | 与**真 gsplat CUDA**（1.5.3，RTX 5060）对比：3 个训练视角 ΔPSNR ≤ +0.0015 dB，SSIM ≥ 0.9998（另有 640×480 新视角 SSIM 0.99987）。位宽扫描 24 组配置见 `docs/results.md`。 |
+| 附：FP32 基准的来源 | ✅ | 已在 GPU 机器上用 `gsplat.rasterization`（CUDA）实测：本仓库的 FP32 移植版与之仅差 ±1 LSB（PSNR 85.4–86.9 dB），定点(=RTL)对 gsplat CUDA 的 PSNR 62.8–65.4 dB。 |
 
 ## M2 核心 RTL 仿真出图与像素级对齐
 
 | 条目 | 状态 | 证据 |
 |---|---|---|
 | 1. Verilator 直接输出 PNG，无条纹、破面、Tile 接缝 | ✅ | `out/<run>/rtl.png` 与三联对比图；误差热力图中没有 Tile 边界结构（`docs/img/*_mosaic.*`）。 |
-| 2a. 相对 FP32：ΔPSNR ≤ 0.5 dB | ✅ | 对真值 ΔPSNR ≤ 0.001 dB；RTL 对 FP32 的 PSNR 61.9–65.4 dB。 |
+| 2a. 相对 FP32：ΔPSNR ≤ 0.5 dB | ✅ | 相对真 gsplat CUDA：对真值 ΔPSNR ≤ +0.0015 dB；RTL 对 gsplat CUDA 的 PSNR 62.8–65.4 dB、SSIM ≥ 0.9998。 |
 | 2b. 相对黄金模型：MAE ≤ 1 LSB、最大误差 ≤ 2 LSB（目标 0） | ✅ | 8 组场景运行 + 18 组随机回归（1/2 通道、8/16/24/32 位键、CAP 32–2048、放宽跳过、随机输入/输出反压）**全部 0 LSB**，混合次数与模型统计一致。 |
 | 3a. 像素级早停（T ≤ 1e-4，gsplat 语义） | ✅ | PE 内实现，结果与模型逐比特一致。 |
 | 3b. 子块级跳过 + 可选放宽阈值，并报告 ΔPSNR | ✅ | `TSKIP=256`（2^-8）：train 00001 对真值 ΔPSNR = −0.030 dB（RTL 略好，噪声量级），640×480 吞吐 42.3 → 45.6 FPS。 |
@@ -49,6 +49,5 @@
 ## 下一步建议
 
 1. 在有 Vivado 的机器上运行 `vivado -mode batch -source scripts/vivado/synth_ooc.tcl`，拿到资源和 WNS；若 b9 透射率环路不满足 200 MHz，可改为两个子块交替发射（同一子块相邻两拍不连续发射），把环路放宽到 2 拍。
-2. 有 GPU 时，用真正的 `gsplat.rasterization` 输出替换 FP32 移植版基准再比一次。
-3. 若要上板：AXI-DMA 喂流（256-bit）、输出接帧缓冲，ARM 端用 C++ 实现 `project.py` / `stream.py`。
-4. DSP 优化：e2/e3 的位宽（25 bit dx、16×50 bit 乘积）是按最坏情况取的，占每个 PE 约 12 个 DSP。可以在黄金模型里先试逐级截位（例如对 dx² 截掉低位、按 E 预移位），确认画质不变后同步改 RTL。
+2. 若要上板：AXI-DMA 喂流（256-bit）、输出接帧缓冲，ARM 端用 C++ 实现 `project.py` / `stream.py`。
+3. DSP 优化：e2/e3 的位宽（25 bit dx、16×50 bit 乘积）是按最坏情况取的，占每个 PE 约 12 个 DSP。可以在黄金模型里先试逐级截位（例如对 dx² 截掉低位、按 E 预移位），确认画质不变后同步改 RTL。

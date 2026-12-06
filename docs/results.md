@@ -13,7 +13,7 @@
 
 > 说明：原验收文档建议用 Synthetic-NeRF Lego/Chair。本次环境下载不到带相机的 Lego 预训练 3DGS 模型，改用 3DGS 论文同一测试集里的 Tanks&Temples train 场景（同为官方训练流程产物，且有真值照片和 COLMAP 相机）。
 
-"FP32 参考"= gsplat 投影/SH 参考代码的 NumPy 移植 + gsplat `RasterizeToPixels3DGSFwd.cu` 前向核的逐行移植（float32）。本环境没有 CUDA，无法运行 gsplat 的 CUDA 光栅化本身；投影部分已用 `tests/test_projection_vs_gsplat.py` 与 gsplat 自带的 PyTorch 参考实现对拍。
+"FP32 参考"= gsplat 投影/SH 参考代码的 NumPy 移植 + gsplat `RasterizeToPixels3DGSFwd.cu` 前向核的逐行移植（float32）。它已与真正的 gsplat CUDA 渲染对比（见下文“真 gsplat CUDA 基准”），差异仅 ±1 LSB。
 
 ΔPSNR 定义为 PSNR(FP32, 真值) − PSNR(RTL, 真值)，正值表示定点硬件退化。
 
@@ -58,6 +58,20 @@
 
 ![novel 640x480](img/train_novel_640x480_mosaic.jpg)
 *640×480 新视角（含大量训练视角外的漂浮物）*
+
+## 真 gsplat CUDA 基准（2026-12-06）
+
+在用户的 GPU 机器上用 `scripts/run_gsplat_baseline.sh` 运行：gsplat 1.5.3（CUDA 扩展）、torch 2.10.0+cu128、NVIDIA GeForce RTX 5060。"定点模型"为 `golden.png`，与 RTL 输出逐比特一致（见上表的 RTL vs 黄金模型 = 0 LSB）。ΔPSNR = PSNR(gsplat CUDA, 真值) − PSNR(定点, 真值)。
+
+| 视角 | FP32 移植版 vs gsplat CUDA：PSNR / 最大误差 / 不同像素 | 定点(=RTL) vs gsplat CUDA：PSNR / SSIM / MAE / 最大误差 | 真值 PSNR：gsplat CUDA → 定点 | ΔPSNR |
+|---|---|---|---|---:|
+| train 00001，976×544 | 85.79 dB / 1 LSB / 257 | 64.50 dB / 0.99985 / 0.0216 / 10 LSB | 22.2753 → 22.2738 dB | +0.0015 dB |
+| train 00081，976×544 | 86.19 dB / 1 LSB / 239 | 65.37 dB / 0.99988 / 0.0188 / 2 LSB | 19.7979 → 19.7978 dB | +0.00005 dB |
+| train 00161，976×544 | 85.41 dB / 1 LSB / 286 | 63.91 dB / 0.99989 / 0.0213 / 18 LSB | 19.5469 → 19.5470 dB | −0.0001 dB |
+| 新视角，640×480 | 86.91 dB / 1 LSB / 114 | 62.83 dB / 0.99987 / 0.0264 / 20 LSB | — | — |
+
+- 本仓库的 FP32 移植版与 gsplat CUDA 只有 ±1 LSB 的舍入差（约 0.05% 的像素），可以当作 gsplat 的等价基准；此前所有"对 FP32"的数字因此同样代表"对 gsplat CUDA"。
+- 定点硬件相对 gsplat CUDA：SSIM ≥ 0.9998，对真值 ΔPSNR 最大 +0.0015 dB，远低于 M1 的 0.3 dB 和 M2 的 0.5 dB 门槛。
 
 ## M1 位宽扫描（train，3 个视角，480×272）
 
