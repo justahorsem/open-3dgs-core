@@ -19,6 +19,7 @@ Per pixel (hardware PE):
   alpha = min(round(opac*e), ALPHA_MAX);  skip if 255*alpha < 2^P
   nT = round(T*(2^P - alpha));  pixel done (exclusive) if nT <= T_EPS
   acc += round(alpha*T) * color;  T = nT
+Per pixel at the end: acc += T * bg (background register, Q.COLOR_FB), out = round(255*acc) clamped.
 """
 from __future__ import annotations
 
@@ -152,7 +153,16 @@ def exp_neg(sigma_fx: np.ndarray, cfg: FixedConfig, lut: np.ndarray) -> np.ndarr
     return e >> k
 
 
-def render_golden(p: Projected, b: Bins, cfg: FixedConfig = FixedConfig(), stats: bool = True):
+def bg_fixed(background, cfg: FixedConfig = FixedConfig()) -> np.ndarray:
+    """Background colour as the hardware register value (unsigned Q.COLOR_FB per channel)."""
+    if background is None:
+        return np.zeros(3, np.int64)
+    cmax = (1 << cfg.color_w) - 1
+    return np.clip(np.round(np.asarray(background, np.float64) * (1 << cfg.color_fb)), 0, cmax).astype(np.int64)
+
+
+def render_golden(p: Projected, b: Bins, cfg: FixedConfig = FixedConfig(), stats: bool = True,
+                  background=None):
     qg = quantize_gaussians(p, cfg)
     bo = golden_order(b, qg, cfg)
     qp = quantize_pairs(p, bo, cfg)
@@ -213,6 +223,8 @@ def render_golden(p: Projected, b: Bins, cfg: FixedConfig = FixedConfig(), stats
         T[:n] = np.where(upd, nT, T[:n])
         if stats:
             st["blends"] += int(upd.sum())
+    # background: acc += T_final * bg  (T in Q0.P, bg in Q.COLOR_FB -> same Q as acc)
+    acc = acc + T[..., None] * bg_fixed(background, cfg)[None, None, :]
     sh_out = cfg.p + cfg.color_fb
     out = np.clip((acc * 255 + (np.int64(1) << (sh_out - 1))) >> sh_out, 0, 255).astype(np.uint8)
     img = tiles_to_image(out, bo, order)

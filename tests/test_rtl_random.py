@@ -3,7 +3,7 @@
 For several RTL configurations (sort key width, segment capacity, relaxed skip
 threshold) and random scenes, run the Verilator model with random input/output
 back-pressure and require a bit-exact match with the golden model, plus equal
-blend counts.  Small CAP values force multi-segment tiles; the scenes include
+blend counts.  Backgrounds vary (black / white / >1).  Small CAP values force multi-segment tiles; the scenes include
 empty tiles, huge Gaussians, near-opaque stacks and depth ties.
 
 usage: python tests/test_rtl_random.py [--quick]
@@ -67,13 +67,15 @@ def main():
             look_at([0, 0, -6], [0, 0, 0], [0, -1, 0], w, h, 50).save(os.path.join(d, "cam.json"))
             r = run([sys.executable, "-m", "o3dgs.cli", "prep", "--ply", f"{d}/scene.ply",
                      "--cam", f"{d}/cam.json", "--outdir", d, "--key-bits", str(cfg["KEY_BITS"]),
-                     "--seg-cap", str(cfg["CAP"]), "--tskip", str(cfg["TSKIP"])],
+                     "--seg-cap", str(cfg["CAP"]), "--tskip", str(cfg["TSKIP"]),
+                     "--bg", ["", "1,1,1", "0.25,0.5,1.5"][seed % 3]],
                     env=dict(os.environ, PYTHONPATH=os.path.join(ROOT, "python")))
             if r.returncode:
                 fails += 1; continue
             m = json.load(open(f"{d}/meta.json"))
             sim = os.path.join(ROOT, "build", tag, "Vo3dgs_top")
-            thr = ["--in-throttle", str(20 * seed), "--out-throttle", str(30), "--seed", str(seed)]
+            thr = ["--in-throttle", str(20 * seed), "--out-throttle", str(30), "--seed", str(seed),
+                   "--bg", ",".join(map(str, m["bg_fx"]))]
             r = run([sim, f"{d}/stream.bin", str(m["tiles_x"]), str(m["tiles_y"]), f"{d}/rtl.rgb",
                      f"{d}/perf.json"] + thr)
             if r.returncode:

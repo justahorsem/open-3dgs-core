@@ -1,6 +1,6 @@
 # open-3dgs-core
 #   make render_sim          procedural demo scene: prep -> Verilator RTL -> compare (~1-2 min)
-#   make render_real PLY=... CAM=... [GT=gt.png] [OUT=out/real]
+#   make render_real PLY=... CAM=... [GT=gt.png] [OUT=out/real] [BG=1,1,1]
 #   make lint | sim | test | clean
 PYTHON   ?= python3
 KEY_BITS ?= 24
@@ -13,6 +13,7 @@ PLY      ?= scenes/synthetic.ply
 CAM      ?= scenes/synthetic_cam.json
 GT       ?=
 TB_ARGS  ?=
+BG       ?=
 
 RTL := rtl/o3dgs_pkg.sv rtl/o3dgs_bank.sv rtl/o3dgs_loader.sv rtl/o3dgs_sorter.sv rtl/o3dgs_pe.sv \
        rtl/o3dgs_raster.sv rtl/o3dgs_top.sv
@@ -49,10 +50,11 @@ scene: scenes/synthetic.ply
 # generic flow: host prep (stream + FP32 + golden) -> RTL simulation -> comparison
 define RUN_FLOW
 	$(PYTHON) -m o3dgs.cli prep --ply $(1) --cam $(2) --outdir $(3) \
-	  --key-bits $(KEY_BITS) --seg-cap $(CAP) --tskip $(TSKIP)
+	  --key-bits $(KEY_BITS) --seg-cap $(CAP) --tskip $(TSKIP) $(if $(BG),--bg $(BG),)
 	$(SIM) $(3)/stream.bin \
 	  $$($(PYTHON) -c "import json;m=json.load(open('$(3)/meta.json'));print(m['tiles_x'],m['tiles_y'])") \
-	  $(3)/rtl.rgb $(3)/perf.json $(TB_ARGS)
+	  $(3)/rtl.rgb $(3)/perf.json \
+	  --bg $$($(PYTHON) -c "import json;m=json.load(open('$(3)/meta.json'));print(','.join(map(str,m['bg_fx'])))") $(TB_ARGS)
 	$(PYTHON) -m o3dgs.cli compare --outdir $(3) $(if $(4),--gt $(4),)
 endef
 

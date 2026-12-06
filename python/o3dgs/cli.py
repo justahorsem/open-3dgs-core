@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 
 from .camera import Camera
-from .fixed import FixedConfig, render_golden
+from .fixed import FixedConfig, bg_fixed, render_golden
 from .metrics import compare
 from .project import project
 from .ref_fp32 import render_fp32, to_u8
@@ -52,16 +52,18 @@ def cmd_prep(a):
     with open(os.path.join(a.outdir, "stream.bin"), "wb") as f:
         f.write(data)
     t1 = time.time()
-    ref, _ = render_fp32(p, b)
+    bg = [float(x) for x in a.bg.split(",")] if a.bg else None
+    ref, _ = render_fp32(p, b, background=bg)
     ref8 = to_u8(ref)
     Image.fromarray(ref8).save(os.path.join(a.outdir, "ref_fp32.png"))
     t2 = time.time()
-    gold, st = render_golden(p, b, cfg)
+    gold, st = render_golden(p, b, cfg, background=bg)
     Image.fromarray(gold).save(os.path.join(a.outdir, "golden.png"))
     t3 = time.time()
     meta = dict(info, ply=os.path.abspath(a.ply), cam=os.path.abspath(a.cam), width=cam.width,
                 height=cam.height, gaussians=sc.n, pairs=int(len(b.pair_gid)),
-                config=dataclasses.asdict(cfg), golden_stats=st,
+                config=dataclasses.asdict(cfg), golden_stats=st, background=bg,
+                bg_fx=[int(v) for v in bg_fixed(bg, cfg)],
                 golden_vs_fp32=compare(gold, ref8),
                 time_s=dict(stream=round(t1 - t0, 2), fp32=round(t2 - t1, 2), golden=round(t3 - t2, 2)))
     with open(os.path.join(a.outdir, "meta.json"), "w") as f:
@@ -158,6 +160,7 @@ def main(argv=None):
     s.add_argument("--key-bits", type=int, default=FixedConfig.key_bits)
     s.add_argument("--seg-cap", type=int, default=FixedConfig.seg_cap)
     s.add_argument("--tskip", type=int, default=0)
+    s.add_argument("--bg", default="", help="background RGB in [0,1], e.g. 1,1,1 (default black)")
     s.set_defaults(fn=cmd_prep)
     s = sub.add_parser("compare")
     s.add_argument("--outdir", required=True)

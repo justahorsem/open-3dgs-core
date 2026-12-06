@@ -8,10 +8,11 @@
 |---|---|---|
 | 合成场景 `scenes/synthetic.ply`（12,696 个高斯，256×256） | 本仓库程序生成（`o3dgs.synth`），MIT | `make render_sim` 一键 Demo，随仓库发布 |
 | Tanks&Temples **train**，官方 3DGS 训练 7000 次迭代的模型（741,883 个高斯） | 模型：Hugging Face `Voxel51/gaussian_splatting`；相机与真值照片：INRIA `tandt_db.zip`（COLMAP） | 真实场景验证；**不随仓库发布**，用 `scripts/fetch_tandt_train.sh` 下载 |
+| NeRF-Synthetic Lego / Chair（自训 30k 步） | 训练图与测试图：Hugging Face 打包的 nerf_synthetic.zip；用 gsplat 训练 | M1 标准合成数据集，白背景，800×800 |
 | 训练视角 00001 / 00081 / 00161 | 真值照片按 3DGS 的渲染约定（主点居中）居中裁剪到 976×544（16 的倍数） | 画质对真值（ΔPSNR）与对 FP32 |
 | 新视角 640×480 | 绕车头 320°、半径 6 的环绕相机（`scripts/make_novel_view.py`） | 文档指定分辨率下的吞吐 |
 
-> 说明：原验收文档建议用 Synthetic-NeRF Lego/Chair。本次环境下载不到带相机的 Lego 预训练 3DGS 模型，改用 3DGS 论文同一测试集里的 Tanks&Temples train 场景（同为官方训练流程产物，且有真值照片和 COLMAP 相机）。
+> 说明：Synthetic-NeRF Lego/Chair 由本仓库的 gsplat 训练脚本自行训练（见下文“NeRF-Synthetic Lego / Chair”）；Tanks&Temples train 使用官方训练流程的预训练模型。
 
 "FP32 参考"= gsplat 投影/SH 参考代码的 NumPy 移植 + gsplat `RasterizeToPixels3DGSFwd.cu` 前向核的逐行移植（float32）。它已与真正的 gsplat CUDA 渲染对比（见下文“真 gsplat CUDA 基准”），差异仅 ±1 LSB。
 
@@ -91,6 +92,34 @@ Vivado 2020.2，器件 xczu5ev-sfvc784-1-e（2020.2 没有 Kria K26 器件，ZU5
 | 运行时间 | 综合 11 min，布线 11 min（用户本机） |
 
 时序收敛过程：第一版布线后 WNS −3.344 ns（约 120 MHz），失败路径集中在未流水的宽乘法、σ 移位、跨 16 个 PE 的冻结判定与性能计数器。按第 6 节的流水线重排后收敛，周期仿真吞吐几乎不变（640×480：42.3 → 42.0 FPS），RTL 仍与黄金模型逐比特一致。
+
+## NeRF-Synthetic Lego / Chair（2026-12-06）
+
+用 `scripts/run_nerfsynthetic.sh` 在用户的 GPU 机器上运行（gsplat 1.5.3、torch 2.10.0+cu128、RTX 5060）：
+
+- 用 `scripts/train_blender_gsplat.py` 以 3DGS 合成场景的标准做法训练 30k 步：初始点为 [-1.3, 1.3]³ 内的 10 万个随机点；白背景；损失 L1 + 0.2·D-SSIM；gsplat DefaultStrategy 做致密化。
+- 测试集每隔 8 张取 1 张（共 25 张）评测，这是 3DGS/Mip-NeRF 论文常用的抽样方式。
+- 在测试帧 0 / 96 / 192（800×800，白背景）上，对比 FP32 移植版、定点模型（= RTL）与 gsplat CUDA 渲染。
+- 数据来自 Hugging Face 上打包的 nerf_synthetic.zip（`scripts/fetch_zip_members.py` 只按字节范围取所需文件）。
+
+| 场景 | 高斯数 | 训练时间 | 测试集 PSNR / SSIM（25 张） | 3DGS 论文 PSNR |
+|---|---:|---:|---|---:|
+| Lego | 361,302 | 20.1 min | 35.47 dB / 0.982 | 35.78 dB |
+| Chair | 440,944 | 20.2 min | 35.46 dB / 0.987 | 35.83 dB |
+
+| 视角 | FP32 移植版 vs gsplat CUDA：PSNR / 最大误差 | 定点(=RTL) vs gsplat CUDA：PSNR / SSIM / MAE / 最大误差 | 真值 PSNR：gsplat CUDA → 定点 | ΔPSNR |
+|---|---|---|---|---:|
+| Lego 000 | 88.66 dB / 3 LSB | 61.40 dB / 0.99991 / 0.018 / 52 LSB | 35.850 → 35.840 dB | +0.0097 dB |
+| Lego 096 | 91.67 dB / 2 LSB | 64.37 dB / 0.99994 / 0.012 / 21 LSB | 35.069 → 35.070 dB | −0.0011 dB |
+| Lego 192 | 89.96 dB / 1 LSB | 63.39 dB / 0.99993 / 0.017 / 25 LSB | 36.381 → 36.381 dB | −0.0003 dB |
+| Chair 000 | 94.06 dB / 1 LSB | 63.33 dB / 0.99997 / 0.006 / 112 LSB | 40.230 → 40.249 dB | −0.0185 dB |
+| Chair 096 | 91.93 dB / 1 LSB | 64.24 dB / 0.99994 / 0.010 / 39 LSB | 33.397 → 33.397 dB | +0.0003 dB |
+| Chair 192 | 92.45 dB / 1 LSB | 65.75 dB / 0.99997 / 0.009 / 29 LSB | 38.682 → 38.678 dB | +0.0046 dB |
+
+- 自训模型的测试集 PSNR 比论文值低 0.3–0.4 dB，原因可能是评测子集不同（论文用全部 200 张），以及训练实现的细节差异；用于定点验收已足够有代表性。
+- 定点硬件对真值的 ΔPSNR 在 −0.019 到 +0.010 dB 之间，SSIM 与 gsplat CUDA 在 4 位小数上完全相同。个别像素误差较大（Chair 000 为 112 LSB），来自 24 位深度键截断导致的少数近深度高斯换序，对整体画质没有可测影响。
+- （高斯, Tile）对 129–170 万，最长 Tile 5,082–17,916 个高斯（片上分 3–9 段排序）；包围盒剔除 56–69%，早停跳过（剔除后）35–64%。
+- 本轮只在 GPU 机器上运行了定点黄金模型，没有运行 Verilator：那台机器没有装 Verilator，模型文件（85 MB）通过当前链路传回云端时速度只有约 70 KB/s 且频繁中断。RTL 与黄金模型的逐比特一致性已在其余 8 组场景和 18 组随机回归中验证；白背景通路在 800×800 的 Lego（Brush 预训练模型）上做过 RTL 仿真，结果逐比特一致。
 
 ## M1 位宽扫描（train，3 个视角，480×272）
 

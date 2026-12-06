@@ -28,6 +28,7 @@ module o3dgs_top #(
   output logic [15:0]                   m_tile,
   output logic [3:0]                    m_sub,
   output logic [16*24-1:0]              m_pix,
+  input  logic [3*o3dgs_pkg::COL_W-1:0]  bg,       // background {b, g, r}, Q3.11; 0 = black
   output logic                          overflow,
   // performance counters
   output logic [63:0]       pc_cycles,
@@ -154,7 +155,7 @@ module o3dgs_top #(
         .ka_ra(r_ka_ra[l]), .ka_rd(r_ka_rd[l]), .kb_ra(r_kb_ra[l]), .kb_rd(r_kb_rd[l]),
         .rec_ra(r_rec_ra[l]), .rec_rd(r_rec_rd[l]),
         .m_valid(l_mvalid[l]), .m_ready(l_mready[l]), .m_tile(l_mtile[l]), .m_sub(l_msub[l]),
-        .m_pix(l_mpix[l]), .busy(r_busy[l]),
+        .m_pix(l_mpix[l]), .bg, .busy(r_busy[l]),
         .pc_records(lp_records[l]), .pc_issue(lp_issue[l]), .pc_bubble(lp_bubble[l]),
         .pc_culled(lp_culled[l]), .pc_frozen_skip(lp_fskip[l]), .pc_frozen_late(lp_flate[l]),
         .pc_blends(lp_blends[l]), .pc_dropped(lp_dropped[l]));

@@ -45,6 +45,7 @@ module o3dgs_pe #(
   // state control / readout
   input  logic                     clr,
   input  logic [3:0]               rd_s,
+  input  logic [3*o3dgs_pkg::COL_W-1:0] bg,   // background {b, g, r}, Q.COL_FB
   output logic [23:0]              rd_rgb
 );
   import o3dgs_pkg::*;
@@ -224,12 +225,16 @@ module o3dgs_pe #(
     end
   end
 
-  // ---------------- readout: Q.27 -> 8 bit ----------------
-  function automatic logic [7:0] to8(input logic [ACC_W-1:0] acc);
-    logic [40:0] m;
-    m = acc * 9'd255 + 41'(1 << (P + COL_FB - 1));
+  // ---------------- readout: acc + T*bg (Q.27) -> 8 bit ----------------
+  function automatic logic [7:0] to8(input logic [ACC_W-1:0] acc, input logic [T_W-1:0] t,
+                                     input logic [COL_W-1:0] bgc);
+    logic [42:0] m;
+    m = (43'(acc) + 43'(t) * 43'(bgc)) * 43'd255 + 43'(1 << (P + COL_FB - 1));
     m = m >> (P + COL_FB);
-    to8 = (m > 41'd255) ? 8'd255 : m[7:0];
+    to8 = (m > 43'd255) ? 8'd255 : m[7:0];
   endfunction
-  assign rd_rgb = {to8(ab[sidx(rd_s)]), to8(ag[sidx(rd_s)]), to8(ar[sidx(rd_s)])};
+  wire [T_W-1:0] tr = tm[sidx(rd_s)];
+  assign rd_rgb = {to8(ab[sidx(rd_s)], tr, bg[2*COL_W +: COL_W]),
+                   to8(ag[sidx(rd_s)], tr, bg[COL_W +: COL_W]),
+                   to8(ar[sidx(rd_s)], tr, bg[0 +: COL_W])};
 endmodule

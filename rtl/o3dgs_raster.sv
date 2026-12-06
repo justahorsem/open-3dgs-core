@@ -38,6 +38,7 @@ module o3dgs_raster
   output logic [15:0]       m_tile,
   output logic [3:0]        m_sub,
   output logic [16*24-1:0]  m_pix,
+  input  logic [3*o3dgs_pkg::COL_W-1:0] bg,   // background {b, g, r}, Q.COL_FB
   // perf
   output logic              busy,
   output logic [63:0]       pc_records,
@@ -115,7 +116,7 @@ module o3dgs_raster
       .clk, .v0(issue), .s0(pick), .r0(cur),
       .low_next(low_next[p]), .frozen(frozen_now),
       .blend_upd(upd[p]), .vb_o(vbs[p]), .sb_o(sbs[p]), .vlast_o(vls[p]),
-      .clr, .rd_s(out_s), .rd_rgb(rgb[p]));
+      .clr, .rd_s(out_s), .bg, .rd_rgb(rgb[p]));
   end
 
   // pipeline occupancy (all PEs share the valid pipe; PE 0's last-stage valid + a counter)

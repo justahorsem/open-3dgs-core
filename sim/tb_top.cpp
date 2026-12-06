@@ -3,6 +3,7 @@
 //
 // usage: Vo3dgs_top <stream.bin> <tiles_x> <tiles_y> <out.rgb> <perf.json>
 //                   [--in-throttle PCT] [--out-throttle PCT] [--seed N] [--vcd file]
+//                   [--bg R,G,B]   background register, Q3.11 integers (e.g. 2048,2048,2048 = white)
 // Feeds 256-bit beats from stream.bin, collects 4x4 sub-tile output beats into a
 // (tiles_y*16) x (tiles_x*16) RGB888 raw image, writes performance counters.
 #include <cstdint>
@@ -33,11 +34,13 @@ int main(int argc, char** argv) {
   int in_thr = 0, out_thr = 0;
   unsigned seed = 1;
   const char* vcd = nullptr;
+  unsigned bg[3] = {0, 0, 0};
   for (int i = 6; i < argc; i++) {
     if (!strcmp(argv[i], "--in-throttle") && i + 1 < argc) in_thr = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--out-throttle") && i + 1 < argc) out_thr = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = (unsigned)atoi(argv[++i]);
     else if (!strcmp(argv[i], "--vcd") && i + 1 < argc) vcd = argv[++i];
+    else if (!strcmp(argv[i], "--bg") && i + 1 < argc) sscanf(argv[++i], "%u,%u,%u", &bg[0], &bg[1], &bg[2]);
   }
 
   FILE* f = fopen(stream_path, "rb");
@@ -67,6 +70,7 @@ int main(int argc, char** argv) {
   std::uniform_int_distribution<int> pct(0, 99);
 
   top->clk = 0; top->rst_n = 0; top->s_valid = 0; top->m_ready = 0;
+  top->bg = (uint64_t)(bg[0] & 0x3fff) | ((uint64_t)(bg[1] & 0x3fff) << 14) | ((uint64_t)(bg[2] & 0x3fff) << 28);
   for (int i = 0; i < 4; i++) { top->clk ^= 1; top->eval(); }
   top->rst_n = 1;
 

@@ -33,6 +33,7 @@ def main():
     ap.add_argument("--cam", required=True)
     ap.add_argument("--run", required=True, help="output dir of `make render_real` for this view")
     ap.add_argument("--gt", default=None)
+    ap.add_argument("--bg", default="", help="background RGB, e.g. 1,1,1 (default black)")
     a = ap.parse_args()
 
     import torch
@@ -48,13 +49,14 @@ def main():
             t(sc.means), t(sc.quats), t(sc.scales), t(sc.opacities), t(sc.sh),
             t(cam.viewmat)[None], t(cam.K)[None], cam.width, cam.height,
             near_plane=0.01, far_plane=1e10, eps2d=0.3, sh_degree=sc.sh_degree,
-            packed=False, tile_size=16, rasterize_mode="classic", render_mode="RGB")
+            packed=False, tile_size=16, rasterize_mode="classic", render_mode="RGB",
+            backgrounds=(torch.tensor([[float(x) for x in a.bg.split(",")]], device=dev) if a.bg else None))
     cuda = np.round(img[0].clamp(0, 1).cpu().numpy() * 255).astype(np.uint8)
     os.makedirs(a.run, exist_ok=True)
     Image.fromarray(cuda).save(os.path.join(a.run, "gsplat_cuda.png"))
 
-    rep = dict(gsplat_version=gsplat.__version__, torch_version=torch.__version__,
-               gpu=torch.cuda.get_device_name(0))
+    rep = dict(view=os.path.basename(a.cam), gsplat_version=gsplat.__version__,
+               torch_version=torch.__version__, gpu=torch.cuda.get_device_name(0), background=a.bg or "0,0,0")
     ld = lambda n: np.asarray(Image.open(os.path.join(a.run, n)).convert("RGB"))
     if os.path.exists(os.path.join(a.run, "ref_fp32.png")):
         rep["fp32_port_vs_gsplat_cuda"] = compare(ld("ref_fp32.png"), cuda)
