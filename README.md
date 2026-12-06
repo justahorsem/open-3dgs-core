@@ -1,5 +1,7 @@
 # open-3dgs-core
 
+当前版本：**v0.1**（见 [CHANGELOG.md](CHANGELOG.md)）
+
 开源的 3D Gaussian Splatting（3DGS）硬件后端，用纯 SystemVerilog 写成：**片上 Tile 深度排序 + 定点光栅化 + 早停跳过**。
 
 - 定点结果与 gsplat 的浮点渲染几乎无差别：对真值照片的 PSNR 相差不到 0.02 dB。
@@ -19,7 +21,7 @@
 | **吞吐**（周期精确仿真，按 200 MHz 折算） | 640×480、74 万个高斯：双通道 **42.0 FPS**（单通道 23.1 FPS）；976×544：24.9–31.8 FPS |
 | **计算量节省** | 子块包围盒剔除 + 早停，合计省去 65%–89% 的（高斯, 子块）计算（Tanks&Temples 65%–72%，Lego/Chair 72%–89%） |
 | **FPGA 实现**（Vivado 2020.2，xczu5ev-sfvc784-1-e，OOC） | 200 MHz 下 **WNS +0.038 ns**、WHS +0.023 ns；LUT 59%、FF 29%、DSP 800（64%）、BRAM 55% |
-| **一键演示** | 全新克隆后 `make render_sim` 含 Verilator 编译约 40 s |
+| **一键演示** | 全新克隆后 `make render_sim` 含 Verilator 编译约 31 s（2 核） |
 
 详细数据见 [docs/results.md](docs/results.md)；对照验收标准逐条核对见 [docs/acceptance_report.md](docs/acceptance_report.md)。
 
@@ -75,6 +77,7 @@ vivado -mode batch -source scripts/vivado/synth_ooc.tcl -tclargs [part] [KEY_BIT
 | `LANES` | 2 | 光栅通道数（1 或 2，每通道 4×4 = 16 个 PE） |
 | `TSKIP` | 0 | 放宽的子块冻结阈值（Q0.16，例如 256 = 2^-8）；0 表示与 gsplat 完全一致的精确语义 |
 | `BG` | 黑 | 背景色，例如 `BG=1,1,1`（合成场景用白背景） |
+| `OPT` | `-O1` | Verilator 模型的 C++ 优化级别；`-O1` 编译快（2 核约 26 s），长时间的大场景仿真可用 `OPT=-O2`（编译约 3 min，仿真快约 35%） |
 
 其他命令：
 

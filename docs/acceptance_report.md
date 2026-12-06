@@ -38,7 +38,7 @@
 
 | 条目 | 状态 | 证据 |
 |---|---|---|
-| 1. `make render_sim` 3 分钟内出三联图与周期报告 | ✅ | 全新克隆（2 核云主机）含 Verilator 编译共 40 s；输出 `out/demo/mosaic.png`（FP32 \| RTL \| 误差热力图）与 `report.json`。 |
+| 1. `make render_sim` 3 分钟内出三联图与周期报告 | ✅ | 全新克隆（2 核云主机）含 Verilator 编译共 31 s（Verilator 模型默认 `-O1` 编译；时序流水改造后 `-O2` 编译需约 3 min，见 v0.1 发布前的复测）；输出 `out/demo/mosaic.png`（FP32 \| RTL \| 误差热力图）与 `report.json`。 |
 | 附：随仓库数据切片 | ⚠️ | 随附的是程序生成的合成场景（1.2 MB，MIT），不是真实场景切片：真实场景模型与照片的许可不允许直接以 MIT 再分发。真实场景用 `scripts/fetch_tandt_train.sh` 下载。 |
 | 2a. 定点位宽分配表 | ✅ | `docs/architecture.md` §3 |
 | 2b. exp(−x) 近似误差分析 | ✅ | `docs/exp_error.md`（穷举所有输入） |

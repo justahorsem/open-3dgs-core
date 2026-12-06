@@ -14,10 +14,13 @@ CAM      ?= scenes/synthetic_cam.json
 GT       ?=
 TB_ARGS  ?=
 BG       ?=
+# C++ optimisation of the Verilator model: -O1 builds ~7x faster than -O2 (26 s vs
+# 3 min on 2 cores) and simulates ~35% slower; use OPT=-O2 for long real-scene runs.
+OPT      ?= -O1
 
 RTL := rtl/o3dgs_pkg.sv rtl/o3dgs_bank.sv rtl/o3dgs_loader.sv rtl/o3dgs_sorter.sv rtl/o3dgs_pe.sv \
        rtl/o3dgs_raster.sv rtl/o3dgs_top.sv
-OBJ := build/k$(KEY_BITS)_c$(CAP)_t$(TSKIP)_l$(LANES)
+OBJ := build/k$(KEY_BITS)_c$(CAP)_t$(TSKIP)_l$(LANES)$(subst -,_,$(OPT))
 SIM := $(OBJ)/Vo3dgs_top
 export PYTHONPATH := $(CURDIR)/python
 
@@ -25,7 +28,7 @@ VFLAGS := --cc --exe --build -j $(JOBS) -O3 --x-assign fast --x-initial fast \
           -Wno-WIDTHEXPAND -Wno-UNUSEDSIGNAL -Wno-UNSIGNED -Wno-UNUSEDPARAM \
           -Irtl --top-module o3dgs_top \
           -GKEY_BITS=$(KEY_BITS) -GCAP=$(CAP) -GTSKIP=$(TSKIP) -GLANES=$(LANES) \
-          -CFLAGS "-O2 -std=c++17"
+          -CFLAGS "$(OPT) -std=c++17" -MAKEFLAGS "OPT_FAST=$(OPT) OPT_SLOW=$(OPT) OPT_GLOBAL=$(OPT)"
 
 .PHONY: all sim lint render_sim render_real scene test clean
 all: render_sim

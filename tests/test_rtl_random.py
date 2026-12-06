@@ -73,7 +73,7 @@ def main():
             if r.returncode:
                 fails += 1; continue
             m = json.load(open(f"{d}/meta.json"))
-            sim = os.path.join(ROOT, "build", tag, "Vo3dgs_top")
+            sim = os.path.join(ROOT, "build", tag + "_O1", "Vo3dgs_top")
             thr = ["--in-throttle", str(20 * seed), "--out-throttle", str(30), "--seed", str(seed),
                    "--bg", ",".join(map(str, m["bg_fx"]))]
             r = run([sim, f"{d}/stream.bin", str(m["tiles_x"]), str(m["tiles_y"]), f"{d}/rtl.rgb",
