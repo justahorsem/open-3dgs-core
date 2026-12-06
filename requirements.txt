@@ -1,0 +1,6 @@
+# core flow (make render_sim / render_real)
+numpy>=1.24
+pillow>=9
+# optional: cross-check the projection against gsplat's own reference code
+# torch (CPU build is enough)
+# gsplat  (pip install gsplat --no-deps)
