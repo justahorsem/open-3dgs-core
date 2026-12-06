@@ -109,7 +109,7 @@ Host 负责：
 
 ## 8. 已知限制
 
-- 未做综合与布局布线（本仓库所在环境没有 Vivado；Yosys 0.33 无法解析本设计用到的 SystemVerilog 特性）。200 MHz 是目标而非实测；周期数和 FPS 都按 200 MHz 折算。
+- 未做综合与布局布线（开发环境没有 Vivado；尝试用 Yosys 0.33 的 synth_xilinx 估算资源时，其自带 Xilinx 单元库解析报错，未能得到结果）。200 MHz 是目标而非实测；周期数和 FPS 都按 200 MHz 折算。
 - Host 预处理（投影、SH、Tile 划分）在 Python 中完成，未做 ARM 端优化；输入带宽 ≈ 每个（高斯, Tile）对 32 字节。
 - 每个 Tile 的段数不限，但单段 ≤ CAP；超长 Tile 由 Host 粗分段。
 - 背景色固定为黑（gsplat 默认）。
